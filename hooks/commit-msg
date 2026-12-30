@@ -1,0 +1,88 @@
+#!/bin/sh
+# =============================================================================
+#  git-bash-commitlint — commit-msg hook
+#  由 bin/install.sh 安装；请勿手工编辑（会被升级覆盖）。
+#
+#  每次 git commit 时由 Git 调用，校验提交信息是否符合
+#  Conventional Commits v1.0.0 规范，不符合则拦截提交。
+#
+#  跨平台要点：
+#    * 不依赖可执行位（Windows 上 chmod 无效），统一用 `sh <engine>` 调用
+#    * 引擎缺失时默认「放行 + 告警」，避免因安装问题阻塞开发；
+#      需要严格保证时设置 commitlint.required=true
+#    * 若安装前已存在其它 commit-msg hook，会被备份并在此链式调用
+# =============================================================================
+
+# ---- git-bash-commitlint:managed -------------------------------------------
+CL_MANAGED_MARKER='git-bash-commitlint:managed'
+
+CL_MSG_FILE=${1:-}
+
+# 没有消息文件时无从校验，直接放行
+[ -n "$CL_MSG_FILE" ] || exit 0
+[ -f "$CL_MSG_FILE" ] || exit 0
+
+# ---- 定位引擎 -------------------------------------------------------------
+CL_HOOK_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P) || CL_HOOK_DIR=''
+
+CL_TOP=$(git rev-parse --show-toplevel 2>/dev/null) || CL_TOP=''
+CL_GIT_HOOKS=$(git rev-parse --git-path hooks 2>/dev/null) || CL_GIT_HOOKS=''
+
+CL_ENGINE=''
+for _cand in \
+  "${COMMITLINT_BIN:-}" \
+  "${CL_HOOK_DIR:+$CL_HOOK_DIR/commitlint.sh}" \
+  "${CL_TOP:+$CL_TOP/.githooks/commitlint.sh}" \
+  "${CL_TOP:+$CL_TOP/.commitlint/commitlint.sh}" \
+  "${CL_GIT_HOOKS:+$CL_GIT_HOOKS/commitlint.sh}"
+do
+  [ -n "$_cand" ] || continue
+  if [ -f "$_cand" ] && [ -r "$_cand" ]; then
+    CL_ENGINE=$_cand
+    break
+  fi
+done
+
+# ---- 引擎缺失：放行或拦截 -------------------------------------------------
+if [ -z "$CL_ENGINE" ]; then
+  _required=${COMMITLINT_REQUIRED:-}
+  if [ -z "$_required" ]; then
+    _required=$(git config --get commitlint.required 2>/dev/null) || _required=''
+  fi
+  case "$_required" in
+    1 | true | yes | on | always)
+      printf '\n[git-bash-commitlint] 错误：找不到校验引擎 commitlint.sh，提交已拦截。\n' >&2
+      printf '[git-bash-commitlint] 请重新运行 install.sh，或设置 COMMITLINT_BIN 指向引擎。\n\n' >&2
+      exit 1
+      ;;
+  esac
+  printf '\n[git-bash-commitlint] 警告：找不到校验引擎 commitlint.sh，本次提交未校验。\n' >&2
+  printf '[git-bash-commitlint] 请重新运行 install.sh，或设置 COMMITLINT_BIN 指向引擎。\n\n' >&2
+  exit 0
+fi
+
+# ---- 执行校验 -------------------------------------------------------------
+if [ -x "$CL_ENGINE" ]; then
+  "$CL_ENGINE" --hook "$CL_MSG_FILE"
+else
+  sh "$CL_ENGINE" --hook "$CL_MSG_FILE"
+fi
+CL_RC=$?
+
+# 校验失败：拦截，不再执行链式 hook（避免错误信息互相干扰）
+if [ "$CL_RC" -ne 0 ]; then
+  exit "$CL_RC"
+fi
+
+# ---- 链式调用被备份的原有 hook -------------------------------------------
+CL_BACKUP="${CL_HOOK_DIR:+$CL_HOOK_DIR/}commit-msg.commitlint-backup"
+if [ -n "$CL_HOOK_DIR" ] && [ -f "$CL_BACKUP" ]; then
+  if [ -x "$CL_BACKUP" ]; then
+    "$CL_BACKUP" "$CL_MSG_FILE"
+  else
+    sh "$CL_BACKUP" "$CL_MSG_FILE"
+  fi
+  exit $?
+fi
+
+exit 0

@@ -1,0 +1,27 @@
+# ============================================================================
+#  严格配置示例：所有警告都拦截提交
+#  适用：正式发布分支、对外开源项目
+#  用法：cp examples/commitlintrc.strict .commitlintrc
+# ============================================================================
+
+lang = zh
+
+# 强制 type 白名单：不在列表中的 type 直接拦截
+types = feat,fix,docs,style,refactor,perf,test,build,ci,chore,revert
+rules.type-enum = error
+
+# 标题长度超限直接拦截
+header-max-length = 72
+rules.header-max-length = error
+
+# 其余风格规则也升级为拦截
+rules.subject-full-stop = error
+rules.type-case = error
+rules.description-leading-space = error
+rules.footer-empty-value = error
+
+# 不跳过任何提交（合并/回滚也校验）
+ignore-defaults = true
+
+# 颜色：CI 日志中建议 always
+color = auto

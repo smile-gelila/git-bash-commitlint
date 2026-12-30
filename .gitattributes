@@ -1,0 +1,23 @@
+# =============================================================================
+#  强制 shell 脚本使用 LF 行尾。
+#  CRLF 会让 `#!/bin/sh` 变成 `#!/bin/sh\r`，在 Linux / macOS 上直接导致
+#  "bad interpreter" 错误，hook 静默失效。这是最常见的跨平台故障。
+# =============================================================================
+
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.bash text eol=lf
+hooks/commit-msg text eol=lf
+bin/commitlint   text eol=lf
+bin/install      text eol=lf
+
+# 测试夹具需要精确保留换行（含 CRLF / 无结尾换行的用例）
+tests/fixtures/** -text
+
+# 二进制
+*.png  binary
+*.jpg  binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary

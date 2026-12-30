@@ -1,0 +1,29 @@
+# ============================================================================
+#  宽松配置示例：只拦截结构性错误，风格问题仅提示
+#  适用：快速迭代的内部项目、迁移期的团队
+#  用法：cp examples/commitlintrc.lenient .commitlintrc
+# ============================================================================
+
+lang = zh
+
+# 不限制 type（规范规则 14 允许自定义 type）
+types = *
+
+# 放宽标题长度
+header-max-length = 100
+
+# 关闭所有风格类提示
+rules.subject-full-stop = off
+rules.type-case = off
+rules.description-leading-space = off
+rules.footer-empty-value = off
+rules.type-enum = off
+
+# 允许 WIP 提交
+skip-patterns = ^WIP
+skip-patterns = ^hotfix/
+
+# 保留默认的合并/回滚/fixup 跳过
+ignore-defaults = false
+
+color = auto

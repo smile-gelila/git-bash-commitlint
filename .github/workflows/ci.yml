@@ -1,0 +1,205 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+# 取消同一分支上重复的运行
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. 跨平台 + 跨 shell 测试矩阵
+  #    这是本项目的核心承诺：同一套脚本在三大系统、多种 POSIX shell 下行为一致
+  # ---------------------------------------------------------------------------
+  test:
+    name: ${{ matrix.os }} / ${{ matrix.shell }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        shell: [sh, dash, bash]
+        exclude:
+          # dash 不是 macOS / Windows 的默认组件，需单独安装
+          - os: macos-latest
+            shell: dash
+          - os: windows-latest
+            shell: dash
+        include:
+          # macOS 与 Windows 上额外验证 busybox ash（最严格的 POSIX 实现之一）
+          - os: macos-latest
+            shell: busybox
+          - os: ubuntu-latest
+            shell: busybox
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装额外 shell
+        run: |
+          set -eu
+          case "${{ matrix.shell }}" in
+            dash)
+              if command -v apt-get >/dev/null 2>&1; then
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq dash
+              fi
+              ;;
+            busybox)
+              if command -v apt-get >/dev/null 2>&1; then
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq busybox
+              elif command -v brew >/dev/null 2>&1; then
+                brew install busybox
+              fi
+              ;;
+          esac
+        shell: bash
+
+      - name: 确认 shell 可用
+        run: |
+          set -eu
+          SH="${{ matrix.shell }}"
+          if [ "$SH" = busybox ]; then
+            command -v busybox >/dev/null || { echo "busybox 未安装"; exit 1; }
+            busybox sh -c 'echo "busybox sh ok"'
+          else
+            command -v "$SH" >/dev/null || { echo "$SH 未安装"; exit 1; }
+            "$SH" -c 'echo "'"$SH"' ok"'
+          fi
+        shell: bash
+
+      - name: 语法检查
+        run: |
+          set -eu
+          SH="${{ matrix.shell }}"
+          run_sh() {
+            if [ "$SH" = busybox ]; then busybox sh "$@"; else "$SH" "$@"; fi
+          }
+          for f in bin/commitlint.sh bin/install.sh hooks/commit-msg tests/run-tests.sh; do
+            printf 'checking %s ... ' "$f"
+            run_sh -n "$f"
+            echo OK
+          done
+        shell: bash
+
+      - name: 运行测试套件
+        run: |
+          set -eu
+          SH="${{ matrix.shell }}"
+          if [ "$SH" = busybox ]; then
+            # busybox ash 不接受 --shell 参数指定的命令名，这里直接用其 sh 执行
+            busybox sh tests/run-tests.sh --shell sh
+          else
+            sh tests/run-tests.sh --shell "$SH"
+          fi
+        shell: bash
+
+  # ---------------------------------------------------------------------------
+  # 2. 端到端：真实 git 仓库中安装 hook，验证拦截与放行
+  # ---------------------------------------------------------------------------
+  e2e:
+    name: E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 端到端测试
+        run: sh tests/e2e.sh
+        shell: bash
+
+  # ---------------------------------------------------------------------------
+  # 3. 行尾与仓库卫生检查
+  # ---------------------------------------------------------------------------
+  hygiene:
+    name: 行尾 / 卫生检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查 shell 脚本不含 CRLF
+        run: |
+          set -eu
+          fail=0
+          for f in bin/commitlint.sh bin/install.sh hooks/commit-msg tests/run-tests.sh tests/e2e.sh; do
+            [ -f "$f" ] || continue
+            if grep -q $'\r' "$f"; then
+              echo "::error file=$f::文件包含 CRLF 行尾，Linux/macOS 上会导致 bad interpreter"
+              fail=1
+            fi
+          done
+          [ "$fail" = 0 ] && echo "全部脚本均为 LF 行尾"
+          exit "$fail"
+        shell: bash
+
+      - name: 检查文件末尾换行
+        run: |
+          set -eu
+          fail=0
+          for f in bin/commitlint.sh bin/install.sh hooks/commit-msg tests/run-tests.sh tests/e2e.sh; do
+            [ -f "$f" ] || continue
+            if [ -n "$(tail -c 1 "$f")" ]; then
+              echo "::warning file=$f::文件末尾缺少换行符"
+            fi
+          done
+          exit 0
+        shell: bash
+
+      - name: 检查无尾随空格（shell 脚本）
+        run: |
+          set -eu
+          # 脚本中的行尾空格会触发 shellcheck SC2086 类问题
+          if grep -rn '[ \t]$' bin/ hooks/ tests/*.sh 2>/dev/null; then
+            echo "::warning::发现行尾空白"
+          fi
+          echo "检查完成"
+        shell: bash
+
+      - name: 验证脚本可被 shellcheck（若可用）
+        run: |
+          set -eu
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh bin/commitlint.sh bin/install.sh hooks/commit-msg tests/run-tests.sh
+          else
+            echo "shellcheck 未安装，跳过（本地可执行: shellcheck -s sh bin/*.sh hooks/* tests/*.sh）"
+          fi
+        shell: bash
+
+  # ---------------------------------------------------------------------------
+  # 4. 自校验：本仓库自身的提交信息必须符合规范
+  # ---------------------------------------------------------------------------
+  self-lint:
+    name: 自身提交信息校验
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 校验本次推送的提交
+        run: |
+          set -eu
+          BEFORE="${{ github.event.before }}"
+          AFTER="${{ github.event.after }}"
+          if [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || [ -z "$BEFORE" ]; then
+            RANGE="$AFTER"
+          else
+            RANGE="$BEFORE..$AFTER"
+          fi
+          echo "校验范围: $RANGE"
+          sh bin/commitlint.sh --check-range "$RANGE"
+        shell: bash
